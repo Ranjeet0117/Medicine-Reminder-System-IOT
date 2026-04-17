@@ -1,0 +1,132 @@
+#define BLYNK_PRINT Serial
+#define BLYNK_TEMPLATE_ID "TMPL3BdtwBfO-"
+#define BLYNK_TEMPLATE_NAME "Medicine Reminder 2"
+#define BLYNK_AUTH_TOKEN "2otivAyl45t8EAQI3xHlYB9izVyuaKXM"
+
+
+#include <ESP8266WiFi.h>
+#include <BlynkSimpleEsp8266.h>
+#include <Servo.h>
+#include <TM1637Display.h>
+
+char ssid[] = "OnePlus 15R";
+char pass[] = "1234567890";
+
+#define BUZZER D5
+#define SERVO_PIN D6
+#define CLK D1
+#define DIO D2
+
+Servo myServo;
+TM1637Display display(CLK, DIO);
+BlynkTimer timer;
+
+// FIX 1: V1, V2, V3 now correctly map to timers[0], [1], [2]
+int timers[3] = {60, 60, 60};
+int currentStage = 0;
+unsigned long startTime = 0;
+bool timerRunning = false;
+bool alarmTriggered = false;
+int servoAngle = 0;
+
+BLYNK_WRITE(V1) { timers[0] = param.asInt(); }
+BLYNK_WRITE(V2) { timers[1] = param.asInt(); }
+BLYNK_WRITE(V3) { timers[2] = param.asInt(); } // FIX 2: was V0, now V3
+
+// FIX 3: Start is a PUSH button — only triggers on press (value == 1)
+BLYNK_WRITE(V4) {
+  if (param.asInt() == 1) {
+    currentStage = 0;
+    alarmTriggered = false;
+    timerRunning = true;
+    startTime = millis();
+    servoAngle = 0;
+    myServo.write(0);
+    display.showNumberDec(timers[0], true);
+    Blynk.virtualWrite(V6, "Stage 1 started");
+    Serial.println("Timer Started");
+  }
+}
+
+// Stop button
+BLYNK_WRITE(V5) {
+  if (param.asInt() == 1) {
+    timerRunning = false;
+    alarmTriggered = false;
+    noTone(BUZZER);
+    display.clear();
+    myServo.write(0);
+    servoAngle = 0;
+    Blynk.virtualWrite(V6, "Stopped");
+    Serial.println("Stopped");
+  }
+}
+
+// FIX 4: Alarm uses BlynkTimer — no blocking delay()
+void triggerAlarm() {
+  alarmTriggered = true;
+  Serial.println("Medicine Time: Stage " + String(currentStage + 1));
+
+  // Beep without blocking: schedule noTone after 800ms
+  tone(BUZZER, 1000);
+  timer.setTimeout(800L, []() { noTone(BUZZER); });
+
+  // FIX 5: Only rotate servo for stages 0, 1, 2 — reset AFTER stage 2 done
+  servoAngle += 60;
+  if (servoAngle > 180) servoAngle = 180;
+  myServo.write(servoAngle);
+  Serial.println("Servo -> " + String(servoAngle) + " deg");
+
+  currentStage++;
+
+  if (currentStage >= 3) {
+    timerRunning = false;
+    display.showNumberDec(0, true);
+    Blynk.virtualWrite(V6, "All done!");
+    Serial.println("All medicines done");
+    // FIX 6: Servo resets AFTER all stages finish, with a delay
+    timer.setTimeout(1500L, []() {
+      myServo.write(0);
+      servoAngle = 0;
+      Serial.println("Servo reset to 0");
+    });
+  } else {
+    alarmTriggered = false;
+    startTime = millis();
+    display.showNumberDec(timers[currentStage], true);
+    Blynk.virtualWrite(V6, "Stage " + String(currentStage + 1) + " started");
+    Serial.println("Next stage: " + String(currentStage + 1));
+  }
+}
+
+void checkTimers() {
+  if (!timerRunning || alarmTriggered) return;
+
+  int elapsed = (millis() - startTime) / 1000;
+  int remaining = timers[currentStage] - elapsed;
+
+  if (remaining >= 0) {
+    display.showNumberDec(remaining, true);
+  }
+
+  if (remaining <= 0) {
+    triggerAlarm();
+  }
+}
+
+void setup() {
+  Serial.begin(9600);
+  pinMode(BUZZER, OUTPUT);
+  myServo.attach(SERVO_PIN);
+  myServo.write(0);
+  display.setBrightness(5);
+  display.clear();
+  Blynk.begin(BLYNK_AUTH_TOKEN, ssid, pass);
+  // FIX 7: Use BlynkTimer instead of delay() in loop
+  timer.setInterval(500L, checkTimers);
+}
+
+void loop() {
+  Blynk.run();
+  timer.run(); // Always run the timer
+}
